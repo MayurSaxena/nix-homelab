@@ -210,6 +210,28 @@
       fi
 
       log "$summary"
+
+      ${lib.optionalString (cfg.keepGenerations != null) ''
+        # Prune old system generations, then collect. Determinate's own GC
+        # (determinateNix.determinateNixd.garbageCollector) only frees paths
+        # nothing references and has no retention setting, while nix.gc's
+        # --delete-older-than is inert under Determinate -- so without this
+        # every generation pins its closure forever. Only after a verified
+        # switch (rc=0 means /run/current-system is the pinned commit), so a
+        # bad upgrade never prunes the generation you would roll back to.
+        # Never fatal: a failed cleanup must not turn a good upgrade red.
+        # home-manager needs nothing here: it runs inside system activation
+        # and keeps no profile of its own on this Mac.
+        if [ "$rc" -eq 0 ]; then
+          log "keeping the last ${toString cfg.keepGenerations} system generations"
+          /nix/var/nix/profiles/default/bin/nix-env --profile /nix/var/nix/profiles/system \
+            --delete-generations +${toString cfg.keepGenerations} \
+            || echo "deleting old generations failed" >&2
+          /nix/var/nix/profiles/default/bin/nix store gc \
+            || echo "nix store gc failed" >&2
+        fi
+      ''}
+
       if [ -n "$action" ]; then
         banner "$dot $summary" "$action"
         discord "$dot **${cfg.configurationName}** -- $summary"$'\n'"$action"
@@ -318,6 +340,17 @@ in {
       type = lib.types.ints.positive;
       default = 30;
       description = "Delay between those attempts.";
+    };
+
+    keepGenerations = lib.mkOption {
+      type = lib.types.nullOr lib.types.ints.positive;
+      default = 7;
+      example = null;
+      description = ''
+        System generations to keep after a verified upgrade; older ones are
+        deleted and the store garbage-collected. At one switch a day this is
+        roughly a week of rollback. `null` disables pruning.
+      '';
     };
 
     checkoutPath = lib.mkOption {
