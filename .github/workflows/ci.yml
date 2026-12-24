@@ -97,8 +97,14 @@ jobs:
     # One Discord message per red run, to the same channel as the hosts' own failure
     # notifier, so tonight's breakage is announced once before it happens on every host.
     # Silent when the DISCORD_WEBHOOK repository secret is unset.
+    #
+    # A job GitHub never found a runner for (macOS arm64 capacity) ends `cancelled`, not
+    # `failure`, so `failure()` alone stayed silent on it. Cancelled jobs are announced too,
+    # but only on a re-run attempt: the first attempt's are retried once by retry.yml.
     needs: [lint, eval-nixos, eval-darwin]
-    if: failure()
+    if: >-
+      always() && (contains(needs.*.result, 'failure')
+      || (contains(needs.*.result, 'cancelled') && github.run_attempt > 1))
     runs-on: ubuntu-latest
     steps:
       - env:

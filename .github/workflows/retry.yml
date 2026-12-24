@@ -1,0 +1,42 @@
+---
+# Re-runs, once, a Nightly or CI run whose only red jobs are ones GitHub never gave a
+# runner. macOS arm64 runners are capacity-limited: a job that waits ~15 min unacquired
+# is cancelled ("not acquired by Runner of type hosted"), which says nothing about the
+# config. Anything that actually ran and failed is left alone, and a second attempt is
+# never retried, so this cannot loop. If the retry is stranded too, ci.yml's notify job
+# announces it, since it reports cancelled jobs on any attempt after the first.
+# Dependabot's runs are skipped: GitHub gives those a read-only token, so the re-run
+# call would only fail; re-run its pull requests by hand.
+name: Retry stranded jobs
+on:
+  workflow_run:
+    workflows: [Nightly, CI]
+    types: [completed]
+
+permissions:
+  actions: write
+
+jobs:
+  retry:
+    if: >-
+      github.event.workflow_run.conclusion == 'failure'
+      && github.event.workflow_run.run_attempt == 1
+      && github.event.workflow_run.actor.login != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          jobs=$(gh api "repos/$REPO/actions/runs/$RUN_ID/attempts/1/jobs?per_page=100")
+          # Red jobs that got a runner, i.e. real failures worth a human's look.
+          real=$(jq '[.jobs[] | select(.conclusion == "failure"
+                       or (.conclusion == "cancelled" and (.runner_name // "") != ""))] | length' <<<"$jobs")
+          stranded=$(jq '[.jobs[] | select(.conclusion == "cancelled"
+                           and (.runner_name // "") == "")] | length' <<<"$jobs")
+          echo "real failures: $real, stranded without a runner: $stranded"
+          if [ "$real" -eq 0 ] && [ "$stranded" -gt 0 ]; then
+            gh api -X POST "repos/$REPO/actions/runs/$RUN_ID/rerun-failed-jobs"
+            echo "Re-ran the stranded jobs."
+          fi
